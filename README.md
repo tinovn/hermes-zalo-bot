@@ -1,0 +1,68 @@
+# Hermes Zalo Bot Plugin
+
+Platform adapter nối **Hermes Agent** vào **Zalo Bot Platform CHÍNH THỨC**
+(`bot-api.zaloplatforms.com`) — API chuẩn kiểu Telegram Bot.
+
+Ổn định, **không rủi ro khoá tài khoản** như zca-js (Zalo Web unofficial). Dùng
+**long-poll `getUpdates`** — không cần webhook/URL public/domain HTTPS.
+
+## Tính năng
+
+- Nhận tin **text** + **ảnh** (caption) từ khách qua Zalo.
+- Gửi tin **text** trả lời (agent Hermes soạn).
+- Chạy song song hoặc thay `zalo-personal` (zca-js).
+
+⚠️ **Giới hạn API official**: chưa hỗ trợ `sendDocument` → **KHÔNG gửi được file
+đính kèm** (docx/pdf). Nếu cần gửi file, dùng link tải hoặc ảnh preview. (zca-js
+gửi file được — cân nhắc khi chọn.)
+
+## Cài đặt
+
+1. Tạo bot tại [Zalo Bot Platform](https://bot.zapps.me/docs/build-your-bot/) → lấy **Bot Token**.
+2. Copy plugin vào Hermes:
+   ```bash
+   git clone git@github.com:tinovn/hermes-zalo-bot.git
+   cp -r hermes-zalo-bot/zalobot ~/.hermes/plugins/zalobot
+   # hoặc: bash hermes-zalo-bot/install.sh
+   ```
+3. Set token vào Hermes `.env` (thường `/opt/hermes/.env`):
+   ```
+   ZALOBOT_TOKEN=<bot-token>
+   ZALOBOT_ALLOW_ALL_USERS=true      # bot phục vụ mọi khách
+   # ZALOBOT_POLL_TIMEOUT=25         # (tuỳ chọn) timeout long-poll giây
+   ```
+4. Bật plugin + platform trong `~/.hermes/config.yaml`:
+   ```yaml
+   plugins:
+     enabled:
+       - zalobot
+   platforms:
+     zalobot:
+       enabled: true
+   ```
+5. Restart: `systemctl restart hermes-gateway`
+6. Kiểm tra log: `journalctl -u hermes-gateway | grep zalobot`
+   → thấy `[zalobot] polling getUpdates (timeout=25s) đã chạy`.
+
+## Cấu trúc
+
+```
+zalobot/
+├── __init__.py     # from .adapter import register
+├── plugin.yaml     # manifest (name, kind: platform, requires_env)
+└── adapter.py      # ZaloBotAdapter (connect/disconnect/send) + register(ctx)
+```
+
+## Env
+
+| Biến | Bắt buộc | Mô tả |
+|---|---|---|
+| `ZALOBOT_TOKEN` | ✅ | Bot Token (giữ bí mật — ai có token điều khiển được bot) |
+| `ZALOBOT_ALLOW_ALL_USERS` | — | `true` = cho mọi khách chat (bot CSKH). Không set = chỉ user trong allowlist |
+| `ZALOBOT_ALLOWED_USERS` | — | Danh sách Zalo user id (phẩy ngăn) được phép, nếu không allow-all |
+| `ZALOBOT_POLL_TIMEOUT` | — | Timeout long-poll getUpdates (giây, mặc định 25) |
+
+## API tham chiếu
+
+Base: `https://bot-api.zaloplatforms.com/bot<TOKEN>/<method>`. Method dùng:
+`getMe`, `getUpdates` (long-poll), `sendMessage`. Chuẩn Telegram Bot API.

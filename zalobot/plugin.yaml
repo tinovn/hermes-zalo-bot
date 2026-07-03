@@ -1,0 +1,23 @@
+name: zalobot
+label: Zalo Bot
+kind: platform
+version: 1.0.0
+description: >
+  Adapter Zalo Bot Platform CHÍNH THỨC (bot-api.zaloplatforms.com) cho Hermes.
+  Dùng long-poll getUpdates (không cần webhook/URL public). Ổn định, không rủi ro
+  khoá tài khoản như zca-js. Hỗ trợ nhận/gửi text + ảnh. KHÔNG gửi được file
+  đính kèm (API official chưa hỗ trợ sendDocument).
+author: Tino Group
+license: MIT
+
+requires_env:
+  - name: ZALOBOT_TOKEN
+    description: "Bot Token từ Zalo Bot Platform (giữ bí mật — ai có token điều khiển được bot)."
+    prompt: "Zalo Bot Token"
+    password: true
+
+optional_env:
+  - name: ZALOBOT_POLL_TIMEOUT
+    description: "Timeout long-poll getUpdates (giây, mặc định 25)."
+    prompt: "Poll timeout"
+    password: false
