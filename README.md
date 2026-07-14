@@ -8,8 +8,10 @@ Platform adapter nối **Hermes Agent** vào **Zalo Bot Platform CHÍNH THỨC**
 
 ## Tính năng
 
-- Nhận tin **text** + **ảnh** từ khách (ảnh tải về cache local, cap dung lượng,
-  xác nhận magic bytes trước khi đưa cho agent).
+- Nhận tin **text** + **ảnh** + **sticker** từ khách (media tải về cache local,
+  cap dung lượng, xác nhận magic bytes trước khi đưa cho agent).
+- **Voice/file** (API không kèm payload): agent nhận placeholder để lịch sự xin
+  khách nhắn chữ — bot không im lặng.
 - Gửi tin **text** trả lời (gateway tự chunk theo giới hạn 2000 ký tự của Zalo).
 - Gửi **ảnh native**: link ảnh `tino.vn/media/*` trong câu trả lời (QR thanh
   toán, invoice) tự tách ra gửi thành ảnh qua `sendPhoto`.
@@ -61,7 +63,7 @@ zalobot/
 ├── plugin.yaml         # manifest (name, kind: platform, requires_env)
 ├── adapter.py          # ZaloBotAdapter (connect/disconnect/send/send_typing)
 ├── outbound_media.py   # trích/tách URL ảnh tino.vn/media khỏi reply (pure)
-└── inbound_media.py    # tải ảnh inbound về cache, cap + magic sniff (pure)
+└── inbound_media.py    # tải ảnh/sticker inbound về cache, cap + magic sniff (pure)
 ```
 
 ## Env

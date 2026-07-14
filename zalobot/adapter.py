@@ -56,9 +56,19 @@ logger = logging.getLogger(__name__)
 PLATFORM = "zalobot"
 _API_BASE = "https://bot-api.zaloplatforms.com"
 
-# event_name webhook → có xử lý được không (text/image xử lý; còn lại bỏ qua nhẹ).
+# event_name webhook (chuẩn openclaw/Zalo Bot API). unsupported = voice/file/
+# location... — API official KHÔNG kèm payload tải được cho các dạng này.
 _EVENT_TEXT = "message.text.received"
 _EVENT_IMAGE = "message.image.received"
+_EVENT_STICKER = "message.sticker.received"
+_EVENT_UNSUPPORTED = "message.unsupported.received"
+
+# Placeholder báo agent khi không có nội dung đọc được — bot CSKH không được
+# im lặng khi khách nhắn.
+_STICKER_NOTE = "[khách gửi sticker]"
+_STICKER_FAIL_NOTE = "[khách gửi sticker — không xem được nội dung]"
+_UNSUPPORTED_NOTE = ("[khách gửi tin dạng chưa hỗ trợ (voice/file/...) — kênh này "
+                     "không đọc được. Lịch sự xin khách nhắn chữ hoặc gửi ảnh.]")
 
 
 def _env(*names: str, default: str = "") -> str:
@@ -258,7 +268,30 @@ class ZaloBotAdapter(BasePlatformAdapter):
                 return
             # Tải ảnh chạy nền — vòng poll vẫn nhận tin kế tiếp.
             self._spawn(self._handle_image_update(source, caption, photo))
-        # else: sticker/voice/unsupported → chưa xử lý
+        elif event_name == _EVENT_STICKER:
+            sticker = str(msg.get("sticker") or "")
+            self._spawn(self._handle_sticker_update(source, sticker))
+        elif event_name == _EVENT_UNSUPPORTED:
+            # Voice/file/... không có payload — báo agent bằng placeholder
+            # để bot xin khách nhắn chữ thay vì im lặng.
+            event = MessageEvent(
+                text=_UNSUPPORTED_NOTE, message_type=MessageType.TEXT,
+                source=source, message_id=source.message_id,
+                media_urls=[], media_types=[],
+            )
+            self._spawn(self._safe_handle(event))
+
+    async def _download_media(self, source: SessionSource, url: str):
+        """Tải media về cache local (bounded). Trả DownloadedMedia | None.
+
+        id file scope theo chat: message_id kiểu Telegram chỉ unique TRONG
+        một chat — trùng giữa các chat là ảnh khách này lẫn sang khách kia.
+        Semaphore giữ download không chiếm hết thread pool của getUpdates."""
+        name_hint = f"{source.chat_id}.{source.message_id or 'img'}"
+        async with self._dl_sem:
+            return await asyncio.to_thread(
+                download_photo, url, self.media_dir,
+                self.media_max_mb * 1024 * 1024, name_hint)
 
     async def _handle_image_update(self, source: SessionSource, caption: str,
                                    photo_url: str) -> None:
@@ -270,13 +303,7 @@ class ZaloBotAdapter(BasePlatformAdapter):
         media_types: list = []
         mtype = MessageType.TEXT
         if photo_url:
-            # id file scope theo chat: message_id kiểu Telegram chỉ unique
-            # TRONG một chat — trùng giữa các chat là ảnh lẫn nhau.
-            name_hint = f"{source.chat_id}.{source.message_id or 'img'}"
-            async with self._dl_sem:
-                dl = await asyncio.to_thread(
-                    download_photo, photo_url, self.media_dir,
-                    self.media_max_mb * 1024 * 1024, name_hint)
+            dl = await self._download_media(source, photo_url)
             if dl is not None:
                 media_urls.append(dl.local_path)
                 media_types.append(dl.mime_type)
@@ -286,6 +313,30 @@ class ZaloBotAdapter(BasePlatformAdapter):
                 text = f"{caption}\n{note}" if caption else note
         if not text and not media_urls:
             return
+        event = MessageEvent(
+            text=text, message_type=mtype, source=source,
+            message_id=source.message_id,
+            media_urls=media_urls, media_types=media_types,
+        )
+        await self._safe_handle(event)
+
+    async def _handle_sticker_update(self, source: SessionSource,
+                                     sticker_url: str) -> None:
+        """Sticker = ảnh webp/png trên CDN Zalo — tải như ảnh thường để agent
+        'nhìn' được. Trường sticker có thể là ID thay vì URL (tài liệu không
+        chắc chắn) → download_photo validate scheme sẽ trả None → fallback
+        placeholder, bot vẫn phản hồi khách."""
+        media_urls: list = []
+        media_types: list = []
+        mtype = MessageType.TEXT
+        text = _STICKER_FAIL_NOTE
+        if sticker_url:
+            dl = await self._download_media(source, sticker_url)
+            if dl is not None:
+                media_urls.append(dl.local_path)
+                media_types.append(dl.mime_type)
+                mtype = MessageType.PHOTO
+                text = _STICKER_NOTE
         event = MessageEvent(
             text=text, message_type=mtype, source=source,
             message_id=source.message_id,

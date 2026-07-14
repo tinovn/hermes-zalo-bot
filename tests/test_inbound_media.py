@@ -109,6 +109,15 @@ class TestDownloadPhoto:
         dl = im.download_photo(self.URL, str(tmp_path), 10_000, opener=boom)
         assert dl is None
 
+    def test_webp_sticker_payload(self, tmp_path):
+        """Sticker Zalo thường là webp — phải tải và nhận diện được."""
+        dl = im.download_photo(self.URL, str(tmp_path), max_bytes=10_000,
+                               message_id="chat1.st9",
+                               opener=fake_opener(WEBP_HEAD + b"\x01" * 20))
+        assert dl is not None
+        assert dl.mime_type == "image/webp"
+        assert dl.local_path.endswith(".webp")
+
     def test_same_message_id_gets_distinct_paths(self, tmp_path):
         """message_id rỗng/trùng giữa các chat không được ghi đè ảnh của nhau."""
         a = im.download_photo(self.URL, str(tmp_path), 10_000, message_id="",
