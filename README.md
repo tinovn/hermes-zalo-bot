@@ -8,13 +8,19 @@ Platform adapter nối **Hermes Agent** vào **Zalo Bot Platform CHÍNH THỨC**
 
 ## Tính năng
 
-- Nhận tin **text** + **ảnh** (caption) từ khách qua Zalo.
-- Gửi tin **text** trả lời (agent Hermes soạn).
+- Nhận tin **text** + **ảnh** từ khách (ảnh tải về cache local, cap dung lượng,
+  xác nhận magic bytes trước khi đưa cho agent).
+- Gửi tin **text** trả lời (gateway tự chunk theo giới hạn 2000 ký tự của Zalo).
+- Gửi **ảnh native**: link ảnh `tino.vn/media/*` trong câu trả lời (QR thanh
+  toán, invoice) tự tách ra gửi thành ảnh qua `sendPhoto`.
+- Báo **"đang soạn tin"** (`sendChatAction`) trong lúc agent xử lý.
+- Startup an toàn: `getMe` xác thực token fail-fast; tự xoá webhook tồn đọng
+  (polling và webhook loại trừ nhau).
 - Chạy song song hoặc thay `zalo-personal` (zca-js).
 
 ⚠️ **Giới hạn API official**: chưa hỗ trợ `sendDocument` → **KHÔNG gửi được file
-đính kèm** (docx/pdf). Nếu cần gửi file, dùng link tải hoặc ảnh preview. (zca-js
-gửi file được — cân nhắc khi chọn.)
+đính kèm** (docx/pdf). Nếu cần gửi file, dùng link tải. (zca-js gửi file được —
+cân nhắc khi chọn.)
 
 ## Cài đặt
 
@@ -30,6 +36,8 @@ gửi file được — cân nhắc khi chọn.)
    ZALOBOT_TOKEN=<bot-token>
    ZALOBOT_ALLOW_ALL_USERS=true      # bot phục vụ mọi khách
    # ZALOBOT_POLL_TIMEOUT=25         # (tuỳ chọn) timeout long-poll giây
+   # ZALOBOT_MEDIA_MAX_MB=5          # (tuỳ chọn) cap ảnh inbound
+   # ZALOBOT_MEDIA_DIR=/opt/data/zalobot/media-cache  # (tuỳ chọn)
    ```
 4. Bật plugin + platform trong `~/.hermes/config.yaml`:
    ```yaml
@@ -42,15 +50,18 @@ gửi file được — cân nhắc khi chọn.)
    ```
 5. Restart: `systemctl restart hermes-gateway`
 6. Kiểm tra log: `journalctl -u hermes-gateway | grep zalobot`
-   → thấy `[zalobot] polling getUpdates (timeout=25s) đã chạy`.
+   → thấy `[zalobot] bot '<tên bot>' xác thực OK` rồi
+   `[zalobot] polling getUpdates (timeout=25s) đã chạy`.
 
 ## Cấu trúc
 
 ```
 zalobot/
-├── __init__.py     # from .adapter import register
-├── plugin.yaml     # manifest (name, kind: platform, requires_env)
-└── adapter.py      # ZaloBotAdapter (connect/disconnect/send) + register(ctx)
+├── __init__.py         # from .adapter import register
+├── plugin.yaml         # manifest (name, kind: platform, requires_env)
+├── adapter.py          # ZaloBotAdapter (connect/disconnect/send/send_typing)
+├── outbound_media.py   # trích/tách URL ảnh tino.vn/media khỏi reply (pure)
+└── inbound_media.py    # tải ảnh inbound về cache, cap + magic sniff (pure)
 ```
 
 ## Env
@@ -61,8 +72,21 @@ zalobot/
 | `ZALOBOT_ALLOW_ALL_USERS` | — | `true` = cho mọi khách chat (bot CSKH). Không set = chỉ user trong allowlist |
 | `ZALOBOT_ALLOWED_USERS` | — | Danh sách Zalo user id (phẩy ngăn) được phép, nếu không allow-all |
 | `ZALOBOT_POLL_TIMEOUT` | — | Timeout long-poll getUpdates (giây, mặc định 25) |
+| `ZALOBOT_MEDIA_MAX_MB` | — | Cap dung lượng ảnh inbound tải về (MB, mặc định 5) |
+| `ZALOBOT_MEDIA_DIR` | — | Thư mục cache ảnh inbound (mặc định `/opt/data/zalobot/media-cache`) |
+
+## Tests
+
+```bash
+python3 -m pytest tests/ -q
+```
+
+Tests chỉ chạy trên pure logic (`outbound_media`, `inbound_media`) — không cần
+Hermes gateway, không gọi mạng.
 
 ## API tham chiếu
 
 Base: `https://bot-api.zaloplatforms.com/bot<TOKEN>/<method>`. Method dùng:
-`getMe`, `getUpdates` (long-poll), `sendMessage`. Chuẩn Telegram Bot API.
+`getMe`, `getUpdates` (long-poll, trả 1 update/call, 408 = không có tin),
+`sendMessage`, `sendPhoto` (chỉ nhận URL public), `sendChatAction`,
+`getWebhookInfo`, `deleteWebhook`. Chuẩn Telegram Bot API.

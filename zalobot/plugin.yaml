@@ -1,12 +1,14 @@
 name: zalobot
 label: Zalo Bot
 kind: platform
-version: 1.0.0
+version: 1.1.0
 description: >
   Adapter Zalo Bot Platform CHÍNH THỨC (bot-api.zaloplatforms.com) cho Hermes.
   Dùng long-poll getUpdates (không cần webhook/URL public). Ổn định, không rủi ro
-  khoá tài khoản như zca-js. Hỗ trợ nhận/gửi text + ảnh. KHÔNG gửi được file
-  đính kèm (API official chưa hỗ trợ sendDocument).
+  khoá tài khoản như zca-js. Nhận text + ảnh (ảnh tải về cache local, cap dung
+  lượng); gửi text (chunk 2000 ký tự) + ảnh native từ link tino.vn/media (QR
+  thanh toán, invoice); báo "đang soạn tin". KHÔNG gửi được file đính kèm
+  docx/pdf (API official chưa hỗ trợ sendDocument).
 author: Tino Group
 license: MIT
 
@@ -20,4 +22,12 @@ optional_env:
   - name: ZALOBOT_POLL_TIMEOUT
     description: "Timeout long-poll getUpdates (giây, mặc định 25)."
     prompt: "Poll timeout"
+    password: false
+  - name: ZALOBOT_MEDIA_MAX_MB
+    description: "Giới hạn dung lượng ảnh inbound tải về (MB, mặc định 5)."
+    prompt: "Media max MB"
+    password: false
+  - name: ZALOBOT_MEDIA_DIR
+    description: "Thư mục cache ảnh inbound (mặc định /opt/data/zalobot/media-cache)."
+    prompt: "Media cache dir"
     password: false

@@ -24,6 +24,34 @@ from gateway.platforms.base import (BasePlatformAdapter, MessageEvent,
 from gateway.session import SessionSource
 from gateway.config import Platform
 
+# Loader plugin của Hermes có thể exec adapter.py ngoài package context →
+# relative import fail; fallback nạp module con theo đường dẫn file.
+def _load_sibling(mod_name: str, file_name: str):
+    import importlib.util as _ilu
+    import sys as _sys
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), file_name)
+    spec = _ilu.spec_from_file_location(mod_name, path)
+    mod = _ilu.module_from_spec(spec)
+    # Phải đăng ký vào sys.modules TRƯỚC exec: @dataclass tra cứu
+    # sys.modules[cls.__module__] — thiếu là AttributeError NoneType.
+    _sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+try:
+    from . import outbound_media as _outmedia  # type: ignore
+    from . import inbound_media as _inmedia  # type: ignore
+except Exception:  # pragma: no cover - phụ thuộc loader
+    _outmedia = _load_sibling("zalobot_outbound_media", "outbound_media.py")
+    _inmedia = _load_sibling("zalobot_inbound_media", "inbound_media.py")
+extract_tino_media_images = _outmedia.extract_tino_media_images
+strip_media_urls = _outmedia.strip_media_urls
+is_valid_photo_url = _outmedia.is_valid_photo_url
+download_photo = _inmedia.download_photo
+resolve_media_dir = _inmedia.resolve_media_dir
+
 logger = logging.getLogger(__name__)
 PLATFORM = "zalobot"
 _API_BASE = "https://bot-api.zaloplatforms.com"
@@ -41,6 +69,16 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    """Đọc env số nguyên; giá trị rác/quá nhỏ → default (không crash __init__)."""
+    try:
+        v = int(_env(name, default=str(default)) or default)
+    except ValueError:
+        logger.warning("[zalobot] %s không phải số — dùng mặc định %d", name, default)
+        return default
+    return v if v >= minimum else default
+
+
 class ZaloBotAdapter(BasePlatformAdapter):
     """Adapter nối Hermes vào Zalo Bot Platform official qua webhook + HTTP API."""
 
@@ -50,12 +88,27 @@ class ZaloBotAdapter(BasePlatformAdapter):
 
         self.token = _env("ZALOBOT_TOKEN") or str(extra.get("token", ""))
         # timeout long-poll (giây) — server chờ tới khi có tin hoặc hết timeout (trả 408).
-        self.poll_timeout = int(_env("ZALOBOT_POLL_TIMEOUT", default="25") or "25")
+        self.poll_timeout = _env_int("ZALOBOT_POLL_TIMEOUT", 25)
+        # Ảnh inbound: cap dung lượng tải về + thư mục cache local.
+        self.media_max_mb = _env_int("ZALOBOT_MEDIA_MAX_MB", 5)
+        self.media_dir = resolve_media_dir()
+        # Giới hạn số download ảnh song song: download dùng chung thread pool
+        # với getUpdates — thả nổi là ảnh dồn/host chậm chiếm hết thread,
+        # poll loop đứng hình, khách nhắn text không được nhận.
+        self._dl_sem = asyncio.Semaphore(2)
 
         self._loop = None
         self._connected = False
         self._poll_task = None
         self._stop = False
+        # Giữ reference task nền (asyncio chỉ giữ weak ref — task có thể bị GC).
+        self._bg_tasks: set = set()
+
+    def _spawn(self, coro) -> None:
+        """ensure_future + giữ reference tới khi task xong."""
+        task = asyncio.ensure_future(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     @property
     def name(self) -> str:
@@ -75,12 +128,51 @@ class ZaloBotAdapter(BasePlatformAdapter):
         if not self.token:
             logger.error("[zalobot] thiếu ZALOBOT_TOKEN")
             return False
+        # Fail-fast: token sai thì báo ngay thay vì poll câm lặng.
+        try:
+            raw = await asyncio.to_thread(self._api, "getMe", {}, 10)
+            me = json.loads(raw or b"{}")
+            if not me.get("ok"):
+                logger.error("[zalobot] getMe thất bại: %s",
+                             me.get("description") or me.get("error_code"))
+                return False
+            account = str((me.get("result") or {}).get("account_name") or "?")
+            logger.warning("[zalobot] bot '%s' xác thực OK", account)
+        except Exception as e:
+            logger.error("[zalobot] getMe lỗi (token sai hoặc mạng?): %s", e)
+            return False
+        await self._clear_webhook_if_any()
         self._loop = asyncio.get_running_loop()
         self._stop = False
         self._poll_task = asyncio.create_task(self._poll_loop())
         self._connected = True
         logger.warning("[zalobot] polling getUpdates (timeout=%ds) đã chạy", self.poll_timeout)
         return True
+
+    async def _clear_webhook_if_any(self) -> None:
+        """Polling và webhook loại trừ nhau — webhook tồn đọng làm getUpdates
+        không bao giờ có tin. Best-effort: lỗi chỉ log, không chặn poll."""
+        try:
+            raw = await asyncio.to_thread(self._api, "getWebhookInfo", {}, 10)
+            info = json.loads(raw or b"{}")
+            if not info.get("ok"):
+                # 404 = môi trường không expose webhook API cho bot polling.
+                if info.get("error_code") != 404:
+                    logger.warning("[zalobot] getWebhookInfo trả lỗi: %s — tiếp tục poll",
+                                   info.get("description") or info.get("error_code"))
+                return
+            url = str((info.get("result") or {}).get("url") or "").strip()
+            if not url:
+                return
+            await asyncio.to_thread(self._api, "deleteWebhook", {}, 10)
+            logger.warning("[zalobot] đã xoá webhook %s để long-poll hoạt động", url)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                logger.info("[zalobot] webhook API không khả dụng (404) — bỏ qua")
+            else:
+                logger.warning("[zalobot] kiểm tra webhook lỗi HTTP %s — tiếp tục poll", e.code)
+        except Exception as e:
+            logger.warning("[zalobot] kiểm tra webhook lỗi: %s — tiếp tục poll", e)
 
     async def disconnect(self) -> None:
         self._stop = True
@@ -94,8 +186,12 @@ class ZaloBotAdapter(BasePlatformAdapter):
         thường). Có tin → xử lý. Lỗi mạng → chờ ngắn rồi thử lại."""
         while not self._stop:
             try:
+                # timeout API nhận dạng string; HTTP timeout phải dài hơn
+                # long-poll để server kịp trả 408 (poll+5 — theo openclaw).
                 raw = await asyncio.to_thread(
-                    self._api, "getUpdates", {"timeout": self.poll_timeout})
+                    self._api, "getUpdates",
+                    {"timeout": str(self.poll_timeout)},
+                    self.poll_timeout + 5)
                 data = json.loads(raw or b"{}")
             except urllib.error.HTTPError as e:
                 # 408 = long-poll timeout (không có tin) → tiếp tục ngay.
@@ -117,6 +213,22 @@ class ZaloBotAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning("[zalobot] xử lý update lỗi: %s", e)
 
+    def _source_from_msg(self, msg: dict) -> Optional[SessionSource]:
+        """SessionSource từ message payload; None = bỏ qua (bot/thiếu chat id)."""
+        chat = msg.get("chat") or {}
+        frm = msg.get("from") or {}
+        cid = str(chat.get("id") or "")
+        if not cid or frm.get("is_bot"):
+            return None
+        chat_type = "group" if str(chat.get("chat_type") or "").upper() == "GROUP" else "dm"
+        name = str(frm.get("display_name") or frm.get("name") or "")
+        return SessionSource(
+            platform=Platform(PLATFORM), chat_id=cid, chat_type=chat_type,
+            user_id=str(frm.get("id") or cid),
+            user_name=name, chat_name=name,
+            message_id=str(msg.get("message_id") or ""),
+        )
+
     def _process_update(self, payload: dict) -> None:
         """Dựng MessageEvent từ 1 update → đẩy vào asyncio loop."""
         result = (payload or {}).get("result") or {}
@@ -124,45 +236,62 @@ class ZaloBotAdapter(BasePlatformAdapter):
         msg = result.get("message") or {}
         if not isinstance(msg, dict):
             return
-        chat = msg.get("chat") or {}
-        frm = msg.get("from") or {}
-        cid = str(chat.get("id") or "")
-        if not cid or frm.get("is_bot"):
+        source = self._source_from_msg(msg)
+        if source is None:
             return
-        chat_type = "group" if str(chat.get("chat_type") or "").upper() == "GROUP" else "dm"
-        mid = str(msg.get("message_id") or "")
 
-        text = ""
-        media_urls, media_types = [], []
-        mtype = MessageType.TEXT
         if event_name == _EVENT_TEXT:
             text = str(msg.get("text") or "")
+            if not text:
+                return
+            event = MessageEvent(
+                text=text, message_type=MessageType.TEXT, source=source,
+                message_id=source.message_id, media_urls=[], media_types=[],
+            )
+            # Chạy handle_message nền để không chặn vòng poll.
+            self._spawn(self._safe_handle(event))
         elif event_name == _EVENT_IMAGE:
-            text = str(msg.get("caption") or "")
-            photo = str(msg.get("photo") or "")
-            if photo:
-                media_urls.append(photo)
-                media_types.append("image")
-                mtype = MessageType.PHOTO
-        else:
-            return  # sticker/voice/unsupported → chưa xử lý
+            caption = str(msg.get("caption") or "")
+            # openclaw đọc trường photo_url; một số bản trả photo — nhận cả hai.
+            photo = str(msg.get("photo_url") or msg.get("photo") or "")
+            if not caption and not photo:
+                return
+            # Tải ảnh chạy nền — vòng poll vẫn nhận tin kế tiếp.
+            self._spawn(self._handle_image_update(source, caption, photo))
+        # else: sticker/voice/unsupported → chưa xử lý
 
+    async def _handle_image_update(self, source: SessionSource, caption: str,
+                                   photo_url: str) -> None:
+        """Tải ảnh về cache local rồi dispatch. media_urls nhận LOCAL PATH
+        (contract gateway — không đưa transport URL cho agent); tải lỗi →
+        event vẫn đi với text fallback để agent biết mà hỏi lại khách."""
+        text = caption
+        media_urls: list = []
+        media_types: list = []
+        mtype = MessageType.TEXT
+        if photo_url:
+            # id file scope theo chat: message_id kiểu Telegram chỉ unique
+            # TRONG một chat — trùng giữa các chat là ảnh lẫn nhau.
+            name_hint = f"{source.chat_id}.{source.message_id or 'img'}"
+            async with self._dl_sem:
+                dl = await asyncio.to_thread(
+                    download_photo, photo_url, self.media_dir,
+                    self.media_max_mb * 1024 * 1024, name_hint)
+            if dl is not None:
+                media_urls.append(dl.local_path)
+                media_types.append(dl.mime_type)
+                mtype = MessageType.PHOTO
+            else:
+                note = "[ảnh khách gửi không tải được — hỏi khách gửi lại nếu cần]"
+                text = f"{caption}\n{note}" if caption else note
         if not text and not media_urls:
             return
-
-        source = SessionSource(
-            platform=Platform(PLATFORM), chat_id=cid, chat_type=chat_type,
-            user_id=str(frm.get("id") or cid),
-            user_name=str(frm.get("display_name") or ""),
-            chat_name=str(frm.get("display_name") or ""),
-            message_id=mid,
-        )
         event = MessageEvent(
-            text=text, message_type=mtype, source=source, message_id=mid,
+            text=text, message_type=mtype, source=source,
+            message_id=source.message_id,
             media_urls=media_urls, media_types=media_types,
         )
-        # Chạy handle_message nền để không chặn vòng poll (tin kế tiếp vẫn nhận được).
-        asyncio.ensure_future(self._safe_handle(event))
+        await self._safe_handle(event)
 
     async def _safe_handle(self, event) -> None:
         try:
@@ -171,19 +300,40 @@ class ZaloBotAdapter(BasePlatformAdapter):
             logger.warning("[zalobot] handle_message lỗi: %s", e)
 
     # ── RA: gửi tin ──
-    def _api(self, method: str, body: dict) -> bytes:
+    def _api(self, method: str, body: dict, timeout: int = 30) -> bytes:
         url = f"{_API_BASE}/bot{self.token}/{method}"
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             url, data=data, method="POST",
             headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read()
 
     async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
+        """Outbound entry. Link ảnh Tino (QR/invoice) trong reply được tách ra
+        gửi thành ảnh native qua sendPhoto; phần text còn lại gửi bình thường.
+        Ảnh lỗi không làm mất text (trả kết quả text nếu có)."""
         text = str(content or "").strip()
-        if not text:
+        images = [u for u in extract_tino_media_images(text) if is_valid_photo_url(u)]
+        if images:
+            text = strip_media_urls(text, images)
+        if not text and not images:
             return SendResult(success=True, message_id="")
+
+        text_result: Optional[SendResult] = None
+        if text:
+            text_result = await self._send_text(chat_id, text)
+        img_result: Optional[SendResult] = None
+        for url in images:
+            img_result = await self._send_photo(chat_id, url)
+            if not img_result.success:
+                logger.warning("[zalobot] gửi ảnh thất bại (%s) url=%s",
+                               img_result.error, url)
+        if text_result is not None:
+            return text_result
+        return img_result or SendResult(success=False, error="empty content")
+
+    async def _send_text(self, chat_id, text: str) -> SendResult:
         try:
             raw = await asyncio.to_thread(
                 self._api, "sendMessage", {"chat_id": str(chat_id), "text": text})
@@ -200,6 +350,37 @@ class ZaloBotAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.error("[zalobot] send lỗi: %s", e)
             return SendResult(success=False, error=str(e), retryable=True)
+
+    async def _send_photo(self, chat_id, photo_url: str, caption: str = "") -> SendResult:
+        """Gửi ảnh native — sendPhoto chỉ nhận URL public (không upload bytes)."""
+        body: Dict[str, Any] = {"chat_id": str(chat_id), "photo": photo_url}
+        if caption:
+            body["caption"] = caption
+        try:
+            raw = await asyncio.to_thread(self._api, "sendPhoto", body)
+            data = json.loads(raw or b"{}")
+            if not data.get("ok"):
+                return SendResult(success=False,
+                                  error=str(data.get("description") or "sendPhoto failed"),
+                                  retryable=True)
+            mid = str((data.get("result") or {}).get("message_id") or "")
+            return SendResult(success=True, message_id=mid)
+        except urllib.error.HTTPError as e:
+            return SendResult(success=False, error=f"HTTP {e.code}",
+                              retryable=e.code >= 500)
+        except Exception as e:
+            logger.error("[zalobot] sendPhoto lỗi: %s", e)
+            return SendResult(success=False, error=str(e), retryable=True)
+
+    async def send_typing(self, chat_id, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """Báo 'đang soạn tin' cho khách trong lúc agent xử lý. Best-effort —
+        gateway gọi hook này trước khi trả lời; lỗi không được chặn luồng."""
+        try:
+            await asyncio.to_thread(
+                self._api, "sendChatAction",
+                {"chat_id": str(chat_id), "action": "typing"}, 5)
+        except Exception as e:
+            logger.debug("[zalobot] send_typing lỗi (bỏ qua): %s", e)
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
         return {"name": f"zalo-{chat_id}", "type": "dm", "id": str(chat_id)}
@@ -241,15 +422,17 @@ def register(ctx):
                      "getUpdates — không cần webhook/URL public.",
         emoji="🤖",
         pii_safe=True,
-        max_message_length=0,
+        # Zalo Bot API giới hạn 2000 ký tự/tin — gateway tự chunk theo giá trị này.
+        max_message_length=2000,
         # Bot phục vụ mọi khách: cho phép tất cả khi ZALOBOT_ALLOW_ALL_USERS=true.
         allow_all_env="ZALOBOT_ALLOW_ALL_USERS",
         allowed_users_env="ZALOBOT_ALLOWED_USERS",
         platform_hint=(
             "Bạn đang trả lời khách qua Zalo (Zalo Bot chính thức). Trả lời ngắn gọn, "
             "thân thiện, đúng vai nhân viên tư vấn Tino. KHÔNG markdown nặng. "
-            "KHÔNG tự nhận là AI/bot — chỉ là nhân viên tư vấn. Chưa gửi được file "
-            "đính kèm qua kênh này — nếu khách cần file, gửi link tải hoặc ảnh."
+            "KHÔNG tự nhận là AI/bot — chỉ là nhân viên tư vấn. Link ảnh tino.vn/media "
+            "(QR thanh toán, invoice) sẽ tự gửi thành ảnh cho khách — cứ để nguyên link "
+            "trong câu trả lời. File khác (docx/pdf) chưa gửi đính kèm được — gửi link tải."
         ),
     )
     try:
