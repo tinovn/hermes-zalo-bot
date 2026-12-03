@@ -63,6 +63,20 @@ def test_standalone_sender_reports_api_error(monkeypatch):
     assert asyncio.run(kw["standalone_sender_fn"](None, "x", "hi")) == {"error": "bad chat"}
 
 
+def test_cron_preflight_sees_platform_configured(monkeypatch):
+    """Preflight cron hỏi gateway_config.get_connected_platforms(): cần config_connected_fn
+    (có token = đã cấu hình), không phụ thuộc adapter sống trong tiến trình."""
+    _, kw = _load()
+    monkeypatch.setenv("ZALOBOT_TOKEN", "t")
+    assert kw["config_connected_fn"](None) is True
+    monkeypatch.delenv("ZALOBOT_TOKEN")
+    assert kw["config_connected_fn"](None) is False
+    from gateway.config import Platform, PlatformConfig, GatewayConfig
+    monkeypatch.setenv("ZALOBOT_TOKEN", "t")
+    cfg = GatewayConfig(platforms={Platform("zalobot"): PlatformConfig(enabled=True)})
+    assert Platform("zalobot") in cfg.get_connected_platforms()
+
+
 def test_standalone_sender_needs_token(monkeypatch):
     _, kw = _load()
     monkeypatch.delenv("ZALOBOT_TOKEN", raising=False)

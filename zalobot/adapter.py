@@ -455,8 +455,16 @@ def validate_config(cfg) -> bool:
     return True
 
 
-def is_connected() -> bool:
+def is_connected(config=None) -> bool:
+    """Adapter sống trong tiến trình này đã kết nối (registry gọi kèm config)."""
     return bool(_ADAPTER and _ADAPTER.is_connected)
+
+
+def config_connected(config=None) -> bool:
+    """'Đã cấu hình' cho preflight cron / danh sách kênh: có token là đủ, kể cả
+    ở tiến trình không chạy adapter (cron, hermes send)."""
+    extra = getattr(config, "extra", None) or {}
+    return bool(_env("ZALOBOT_TOKEN") or extra.get("token"))
 
 
 # Zalo Bot API giới hạn 2000 ký tự/tin.
@@ -507,6 +515,8 @@ def register(ctx):
         max_message_length=_MAX_LEN,
         # Gửi ngoài tiến trình gateway: `hermes send --to zalobot:<chat_id>`, cron riêng.
         standalone_sender_fn=_standalone_send,
+        # Preflight cron hỏi "đã cấu hình chưa" — không được phụ thuộc adapter sống.
+        config_connected_fn=config_connected,
         # Bot phục vụ mọi khách: cho phép tất cả khi ZALOBOT_ALLOW_ALL_USERS=true.
         allow_all_env="ZALOBOT_ALLOW_ALL_USERS",
         allowed_users_env="ZALOBOT_ALLOWED_USERS",
@@ -521,7 +531,7 @@ def register(ctx):
     try:
         ctx.register_platform(**kwargs)
     except TypeError:
-        for k in ("standalone_sender_fn", "platform_hint", "max_message_length", "pii_safe", "emoji",
+        for k in ("config_connected_fn", "standalone_sender_fn", "platform_hint", "max_message_length", "pii_safe", "emoji",
                   "install_hint", "required_env", "is_connected", "validate_config"):
             kwargs.pop(k, None)
         ctx.register_platform(**kwargs)
