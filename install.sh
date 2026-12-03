@@ -9,7 +9,8 @@ DEST="$HERMES_HOME/plugins/zalobot"
 
 [ -d "$SRC" ] || { echo "Không thấy $SRC" >&2; exit 1; }
 mkdir -p "$DEST"
-cp "$SRC/adapter.py" "$SRC/plugin.yaml" "$SRC/__init__.py" "$DEST/"
+# Chép mọi module: adapter.py import outbound_media/inbound_media — liệt kê tay là sót.
+cp "$SRC"/*.py "$SRC/plugin.yaml" "$DEST/"
 python3 -m py_compile "$DEST/adapter.py" && echo "✔ Đã cài plugin zalobot vào $DEST"
 
 echo ""
