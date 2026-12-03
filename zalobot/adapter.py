@@ -459,6 +459,36 @@ def is_connected() -> bool:
     return bool(_ADAPTER and _ADAPTER.is_connected)
 
 
+# Zalo Bot API giới hạn 2000 ký tự/tin.
+_MAX_LEN = 2000
+
+
+def _chunks(text: str, limit: int = _MAX_LEN):
+    """Cắt text thành đoạn <= limit, ưu tiên cắt ở xuống dòng."""
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        cut = cut if cut > 0 else limit
+        yield text[:cut]
+        text = text[cut:].lstrip("\n")
+    if text:
+        yield text
+
+
+async def _standalone_send(pconfig, chat_id, message, *, thread_id=None,
+                           media_files=None, force_document=False, **kwargs) -> dict:
+    """Gửi khi không có adapter sống cùng tiến trình (`hermes send`, cron chạy riêng).
+    Chỉ gửi text (media_files bỏ qua); live adapter vẫn là đường chính trong gateway."""
+    if not _env("ZALOBOT_TOKEN"):
+        return {"error": "ZALOBOT_TOKEN chưa cấu hình"}
+    adapter = ZaloBotAdapter(pconfig)
+    result = None
+    for part in _chunks(str(message or "").strip()):
+        result = await adapter.send(chat_id, part)
+        if not result.success:
+            return {"error": result.error or "send failed"}
+    return {"success": True, "message_id": getattr(result, "message_id", "") or ""}
+
+
 def register(ctx):
     """Plugin entry point."""
     kwargs = dict(
@@ -474,7 +504,9 @@ def register(ctx):
         emoji="🤖",
         pii_safe=True,
         # Zalo Bot API giới hạn 2000 ký tự/tin — gateway tự chunk theo giá trị này.
-        max_message_length=2000,
+        max_message_length=_MAX_LEN,
+        # Gửi ngoài tiến trình gateway: `hermes send --to zalobot:<chat_id>`, cron riêng.
+        standalone_sender_fn=_standalone_send,
         # Bot phục vụ mọi khách: cho phép tất cả khi ZALOBOT_ALLOW_ALL_USERS=true.
         allow_all_env="ZALOBOT_ALLOW_ALL_USERS",
         allowed_users_env="ZALOBOT_ALLOWED_USERS",
@@ -489,7 +521,7 @@ def register(ctx):
     try:
         ctx.register_platform(**kwargs)
     except TypeError:
-        for k in ("platform_hint", "max_message_length", "pii_safe", "emoji",
+        for k in ("standalone_sender_fn", "platform_hint", "max_message_length", "pii_safe", "emoji",
                   "install_hint", "required_env", "is_connected", "validate_config"):
             kwargs.pop(k, None)
         ctx.register_platform(**kwargs)
