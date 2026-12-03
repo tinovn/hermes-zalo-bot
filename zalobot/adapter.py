@@ -480,7 +480,8 @@ def register(ctx):
         allowed_users_env="ZALOBOT_ALLOWED_USERS",
         platform_hint=(
             "Bạn đang trả lời khách qua Zalo (Zalo Bot chính thức). Trả lời ngắn gọn, "
-            "thân thiện, đúng vai nhân viên tư vấn Tino. KHÔNG markdown nặng. "
+            "thân thiện, đúng vai nhân viên tư vấn (thương hiệu/dự án theo persona của "
+            "deployment). KHÔNG markdown nặng. "
             "KHÔNG tự nhận là AI/bot — chỉ là nhân viên tư vấn. Link ảnh tino.vn/media "
             "(QR thanh toán, invoice) sẽ tự gửi thành ảnh cho khách — cứ để nguyên link "
             "trong câu trả lời. File khác (docx/pdf) chưa gửi đính kèm được — gửi link tải."
