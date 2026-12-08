@@ -76,6 +76,20 @@ zalobot/
 | `ZALOBOT_POLL_TIMEOUT` | — | Timeout long-poll getUpdates (giây, mặc định 25) |
 | `ZALOBOT_MEDIA_MAX_MB` | — | Cap dung lượng ảnh inbound tải về (MB, mặc định 5) |
 | `ZALOBOT_MEDIA_DIR` | — | Thư mục cache ảnh inbound (mặc định `/opt/data/zalobot/media-cache`) |
+| `ZALOBOT_OWNER_CHATS` | — | Chat id (phẩy ngăn; nhóm dạng `zgr-…`, DM = user id) duy nhất được gõ lệnh `/…`. Chat khác: bỏ dấu `/` đầu tin → xử lý như tin thường. Không set = không giới hạn (hành vi cũ) |
+
+### Chỉ nhóm owner điều khiển bot
+
+Hermes phân quyền lệnh theo loại chat (DM / nhóm), không theo từng nhóm: owner là admin trong
+nhóm thì gõ lệnh được ở mọi nhóm. Khoá vào một nhóm:
+
+```bash
+ZALOBOT_OWNER_CHATS=zgr-<id nhóm owner>          # ~/.hermes/.env
+hermes config set platforms.zalobot.extra.allow_admin_from '["0"]'               # DM: không ai admin
+hermes config set platforms.zalobot.extra.group_allow_admin_from '["<uid owner>"]'
+```
+
+Lệnh chỉ chạy khi **cả hai** đúng: người gõ là admin của Hermes và chat nằm trong `ZALOBOT_OWNER_CHATS`.
 
 ## Tests
 

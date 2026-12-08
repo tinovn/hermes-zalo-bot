@@ -79,6 +79,19 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _strip_command_outside_owner_chats(text: str, chat_id: str) -> str:
+    """Lệnh "/..." chỉ có hiệu lực trong ZALOBOT_OWNER_CHATS (chat id, phẩy ngăn cách).
+
+    Hermes phân quyền slash command theo loại chat (DM/nhóm), không theo từng nhóm: owner là
+    admin trong nhóm thì gõ lệnh được ở mọi nhóm. Ngoài danh sách → bỏ dấu "/" đầu tin, gateway
+    xử lý như tin thường. Không đặt biến → giữ nguyên (hành vi cũ)."""
+    owners = {c.strip() for c in _env("ZALOBOT_OWNER_CHATS").split(",") if c.strip()}
+    stripped = text.lstrip()
+    if not owners or str(chat_id) in owners or not stripped.startswith("/"):
+        return text
+    return stripped.lstrip("/")
+
+
 def _env_int(name: str, default: int, minimum: int = 1) -> int:
     """Đọc env số nguyên; giá trị rác/quá nhỏ → default (không crash __init__)."""
     try:
@@ -251,8 +264,8 @@ class ZaloBotAdapter(BasePlatformAdapter):
             return
 
         if event_name == _EVENT_TEXT:
-            text = str(msg.get("text") or "")
-            if not text:
+            text = _strip_command_outside_owner_chats(str(msg.get("text") or ""), source.chat_id)
+            if not text.strip():
                 return
             event = MessageEvent(
                 text=text, message_type=MessageType.TEXT, source=source,
@@ -261,7 +274,7 @@ class ZaloBotAdapter(BasePlatformAdapter):
             # Chạy handle_message nền để không chặn vòng poll.
             self._spawn(self._safe_handle(event))
         elif event_name == _EVENT_IMAGE:
-            caption = str(msg.get("caption") or "")
+            caption = _strip_command_outside_owner_chats(str(msg.get("caption") or ""), source.chat_id)
             # openclaw đọc trường photo_url; một số bản trả photo — nhận cả hai.
             photo = str(msg.get("photo_url") or msg.get("photo") or "")
             if not caption and not photo:
