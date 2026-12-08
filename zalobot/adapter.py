@@ -106,6 +106,9 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
 class ZaloBotAdapter(BasePlatformAdapter):
     """Adapter nối Hermes vào Zalo Bot Platform official qua webhook + HTTP API."""
 
+    # send() tự cắt theo giới hạn 2000 ký tự của Zalo: gateway giao nguyên tin trả lời.
+    splits_long_messages = True
+
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform(PLATFORM))
         extra = getattr(config, "extra", {}) or {}
@@ -386,8 +389,10 @@ class ZaloBotAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id="")
 
         text_result: Optional[SendResult] = None
-        if text:
-            text_result = await self._send_text(chat_id, text)
+        for part in _chunks(text):
+            text_result = await self._send_text(chat_id, part)
+            if not text_result.success:
+                break
         img_result: Optional[SendResult] = None
         for url in images:
             img_result = await self._send_photo(chat_id, url)
@@ -513,12 +518,10 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None,
     if not _env("ZALOBOT_TOKEN"):
         return {"error": "ZALOBOT_TOKEN chưa cấu hình"}
     adapter = ZaloBotAdapter(pconfig)
-    result = None
-    for part in _chunks(str(message or "").strip()):
-        result = await adapter.send(chat_id, part)
-        if not result.success:
-            return {"error": result.error or "send failed"}
-    return {"success": True, "message_id": getattr(result, "message_id", "") or ""}
+    result = await adapter.send(chat_id, str(message or ""))
+    if not result.success:
+        return {"error": result.error or "send failed"}
+    return {"success": True, "message_id": result.message_id or ""}
 
 
 def register(ctx):
