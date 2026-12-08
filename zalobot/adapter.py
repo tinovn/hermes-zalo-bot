@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional
@@ -473,6 +474,16 @@ def is_connected(config=None) -> bool:
     return bool(_ADAPTER and _ADAPTER.is_connected)
 
 
+_RAW_CHAT_ID = re.compile(r"zgr-[0-9a-f]{8,64}|[0-9a-f]{16,64}")
+
+
+def parse_target_ref(ref: str):
+    """`zalobot:<chat id>` → (chat_id, None) không cần channel directory (dựng lại mỗi 5 phút,
+    nhóm mới tạo chưa có). Nhóm: `zgr-<hex>`, DM: `<hex>`. Tên/#kênh → None để directory xử lý."""
+    ref = str(ref or "").strip()
+    return (ref, None) if _RAW_CHAT_ID.fullmatch(ref) else None
+
+
 def config_connected(config=None) -> bool:
     """'Đã cấu hình' cho preflight cron / danh sách kênh: có token là đủ, kể cả
     ở tiến trình không chạy adapter (cron, hermes send)."""
@@ -530,6 +541,8 @@ def register(ctx):
         standalone_sender_fn=_standalone_send,
         # Preflight cron hỏi "đã cấu hình chưa" — không được phụ thuộc adapter sống.
         config_connected_fn=config_connected,
+        # Chat id thô (zgr-… / uid) gửi được ngay, không chờ channel directory.
+        parse_target_ref_fn=parse_target_ref,
         # Bot phục vụ mọi khách: cho phép tất cả khi ZALOBOT_ALLOW_ALL_USERS=true.
         allow_all_env="ZALOBOT_ALLOW_ALL_USERS",
         allowed_users_env="ZALOBOT_ALLOWED_USERS",
@@ -545,7 +558,7 @@ def register(ctx):
     try:
         ctx.register_platform(**kwargs)
     except TypeError:
-        for k in ("config_connected_fn", "standalone_sender_fn", "platform_hint", "max_message_length", "pii_safe", "emoji",
+        for k in ("parse_target_ref_fn", "config_connected_fn", "standalone_sender_fn", "platform_hint", "max_message_length", "pii_safe", "emoji",
                   "install_hint", "required_env", "is_connected", "validate_config"):
             kwargs.pop(k, None)
         ctx.register_platform(**kwargs)
