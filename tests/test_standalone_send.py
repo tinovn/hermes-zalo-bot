@@ -81,3 +81,22 @@ def test_standalone_sender_needs_token(monkeypatch):
     _, kw = _load()
     monkeypatch.delenv("ZALOBOT_TOKEN", raising=False)
     assert "error" in asyncio.run(kw["standalone_sender_fn"](None, "x", "hi"))
+
+
+def test_live_send_chunks_long_replies(monkeypatch):
+    # Trả lời trong chat đi thẳng adapter.send (không qua standalone sender):
+    # 3145 ký tự gửi nguyên khối → Zalo "The text must not exceed 2000 characters".
+    adapter_mod, _ = _load()
+    monkeypatch.setenv("ZALOBOT_TOKEN", "t")
+    sent = []
+
+    def fake_api(self, method, body, timeout=30):
+        sent.append(body["text"])
+        return json.dumps({"ok": True, "result": {"message_id": str(len(sent))}}).encode()
+
+    monkeypatch.setattr(adapter_mod.ZaloBotAdapter, "_api", fake_api)
+    adapter = adapter_mod.ZaloBotAdapter(None)
+    assert adapter.splits_long_messages is True
+    res = asyncio.run(adapter.send("zgr-1", ("b" * 1500 + "\n") * 3))
+    assert res.success and res.message_id == "3"
+    assert len(sent) == 3 and all(len(t) <= 2000 for t in sent)
